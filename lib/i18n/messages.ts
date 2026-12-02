@@ -69,6 +69,7 @@ const en = {
     NETWORK_ERROR: 'Could not reach the server. Check your connection and try again.',
     INTERNAL_ERROR: 'Something went wrong while generating the quiz. Try again.',
   } satisfies Record<QuizErrorCode, string>,
+  rateLimitRetryHint: (seconds: number) => `Try again in about ${seconds} seconds.`,
 }
 
 export type Messages = typeof en
@@ -140,6 +141,7 @@ const id: Messages = {
     NETWORK_ERROR: 'Tidak dapat terhubung ke server. Periksa koneksi Anda lalu coba lagi.',
     INTERNAL_ERROR: 'Terjadi kesalahan saat membuat kuis. Coba lagi.',
   },
+  rateLimitRetryHint: (seconds: number) => `Coba lagi dalam sekitar ${seconds} detik.`,
 }
 
 const catalogue: Record<UiLocale, Messages> = { en, id }

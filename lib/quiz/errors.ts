@@ -28,11 +28,13 @@ export const QUIZ_ERROR_STATUS: Record<QuizErrorCode, number> = {
 
 export class QuizError extends Error {
   readonly code: QuizErrorCode
+  readonly retryAfterSeconds: number | undefined
 
-  constructor(code: QuizErrorCode) {
+  constructor(code: QuizErrorCode, options: { retryAfterSeconds?: number } = {}) {
     super(code)
     this.name = 'QuizError'
     this.code = code
+    this.retryAfterSeconds = options.retryAfterSeconds
   }
 }
 

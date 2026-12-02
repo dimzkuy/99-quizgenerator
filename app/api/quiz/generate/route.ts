@@ -4,12 +4,16 @@ import { generateQuizRequestSchema } from '@/lib/quiz/request-schema'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
+// Covers the server's 120s generation budget plus request parsing and response overhead.
+export const maxDuration = 150
 
 function errorResponse(error: QuizError): Response {
-  return Response.json(
-    { error: { code: error.code } },
-    { status: QUIZ_ERROR_STATUS[error.code], headers: { 'Cache-Control': 'no-store' } },
-  )
+  const headers: Record<string, string> = { 'Cache-Control': 'no-store' }
+  if (error.retryAfterSeconds !== undefined) {
+    headers['Retry-After'] = String(error.retryAfterSeconds)
+  }
+
+  return Response.json({ error: { code: error.code } }, { status: QUIZ_ERROR_STATUS[error.code], headers })
 }
 
 export async function POST(request: Request): Promise<Response> {
