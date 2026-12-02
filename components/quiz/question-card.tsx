@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import { LocalizedLines } from '@/components/quiz/localized-lines'
 import { getDisplayLines } from '@/lib/quiz/display'
 import { cn } from '@/lib/utils'
@@ -13,12 +14,17 @@ interface QuestionCardProps {
 
 export function QuestionCard({ question, questionNumber, mode, selectedOption, onSelect }: QuestionCardProps) {
   const groupName = `question-${questionNumber}`
+  const promptId = useId()
 
   return (
-    <fieldset className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-      <legend className="mb-4 text-base font-semibold text-slate-900">
+    <div
+      role="radiogroup"
+      aria-labelledby={promptId}
+      className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"
+    >
+      <div id={promptId} className="text-base font-semibold text-slate-900">
         <LocalizedLines text={question.prompt} mode={mode} />
-      </legend>
+      </div>
 
       <div className="space-y-3">
         {question.options.map((option) => {
@@ -65,6 +71,6 @@ export function QuestionCard({ question, questionNumber, mode, selectedOption, o
           )
         })}
       </div>
-    </fieldset>
+    </div>
   )
 }
