@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 
 import { QuizHeader } from '@/components/quiz/quiz-header'
 import { QuizResults } from '@/components/quiz/quiz-results'
@@ -28,6 +28,7 @@ export function QuizApp() {
   const [currentIndex, setCurrentIndex] = useState(0)
   const [isGenerating, setIsGenerating] = useState(false)
   const [errorCode, setErrorCode] = useState<QuizErrorCode | null>(null)
+  const isRequestInFlight = useRef(false)
 
   const messages = getMessages(locale)
 
@@ -36,6 +37,8 @@ export function QuizApp() {
   }
 
   async function handleGenerate() {
+    if (isRequestInFlight.current) return
+    isRequestInFlight.current = true
     setIsGenerating(true)
     setErrorCode(null)
 
@@ -47,9 +50,13 @@ export function QuizApp() {
       setView('quiz')
       scrollToTop()
     } catch (error) {
+      setQuiz(null)
+      setAnswers([])
+      setCurrentIndex(0)
       setErrorCode(error instanceof QuizRequestError ? error.code : 'INTERNAL_ERROR')
       setView('setup')
     } finally {
+      isRequestInFlight.current = false
       setIsGenerating(false)
     }
   }

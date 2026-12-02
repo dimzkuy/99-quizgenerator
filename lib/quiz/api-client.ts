@@ -3,6 +3,9 @@ import type { Quiz, QuizSettings } from '@/types/quiz'
 
 export const GENERATE_QUIZ_ENDPOINT = '/api/quiz/generate'
 
+// Longer than the server's per-attempt timeout so the server's own timeout response wins when it fires.
+const CLIENT_REQUEST_TIMEOUT_MS = 150_000
+
 export class QuizRequestError extends Error {
   readonly code: QuizErrorCode
 
@@ -20,16 +23,18 @@ export async function requestQuiz(settings: QuizSettings): Promise<Quiz> {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(settings),
+      signal: AbortSignal.timeout(CLIENT_REQUEST_TIMEOUT_MS),
     })
-  } catch {
-    throw new QuizRequestError('NETWORK_ERROR')
+  } catch (error) {
+    const isTimeout = error instanceof DOMException && error.name === 'TimeoutError'
+    throw new QuizRequestError(isTimeout ? 'AI_TIMEOUT' : 'NETWORK_ERROR')
   }
 
   const payload: unknown = await response.json().catch(() => null)
 
   if (!response.ok) {
-    const code = readErrorCode(payload)
-    throw new QuizRequestError(code ?? 'INTERNAL_ERROR')
+    const code = readErrorCode(payload) ?? fallbackErrorCode(response.status)
+    throw new QuizRequestError(code)
   }
 
   const quiz = readQuiz(payload)
@@ -38,6 +43,14 @@ export async function requestQuiz(settings: QuizSettings): Promise<Quiz> {
   }
 
   return quiz
+}
+
+// Covers responses without a quiz error body, such as platform-level 429 or 504 pages.
+function fallbackErrorCode(status: number): QuizErrorCode {
+  if (status === 429) return 'AI_RATE_LIMITED'
+  if (status === 503) return 'AI_UNAVAILABLE'
+  if (status === 504) return 'AI_TIMEOUT'
+  return 'INTERNAL_ERROR'
 }
 
 function readErrorCode(payload: unknown): QuizErrorCode | null {
