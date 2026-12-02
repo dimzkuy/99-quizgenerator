@@ -11,10 +11,29 @@ import type { Quiz } from '@/types/quiz'
 
 const REQUEST_TIMEOUT_MS = 120_000
 const MAX_OUTPUT_TOKENS = 32_768
+const MAX_RETRIES = 2
+const RETRY_BASE_DELAY_MS = 800
+const RETRY_MAX_DELAY_MS = 4_000
+const RETRYABLE_PROVIDER_STATUSES = new Set([500, 502, 503, 504])
 
 interface GeminiConfig {
   apiKey: string
   model: string
+}
+
+interface AttemptFailure {
+  code: QuizErrorCode
+  providerStatus: number | null
+  retryable: boolean
+}
+
+interface GenerationLog {
+  outcome: 'succeeded' | 'retrying' | 'failed'
+  model: string
+  retryCount: number
+  providerStatus: number | null
+  errorCode: QuizErrorCode | null
+  durationMs: number
 }
 
 function readGeminiConfig(): GeminiConfig {
@@ -36,16 +55,98 @@ function mapApiErrorCode(status: number): QuizErrorCode {
   return 'INTERNAL_ERROR'
 }
 
-function toQuizError(error: unknown): QuizError {
-  if (error instanceof QuizError) return error
-
-  if (error instanceof ApiError) {
-    console.error('[quiz] Gemini request failed with status', error.status)
-    return new QuizError(mapApiErrorCode(error.status))
+function classifyFailure(error: unknown, attemptTimeout: AbortSignal): AttemptFailure {
+  if (attemptTimeout.aborted) {
+    return { code: 'AI_TIMEOUT', providerStatus: null, retryable: false }
   }
 
-  console.error('[quiz] Gemini request failed before receiving a response')
-  return new QuizError('AI_UNAVAILABLE')
+  if (error instanceof ApiError) {
+    return {
+      code: mapApiErrorCode(error.status),
+      providerStatus: error.status,
+      retryable: RETRYABLE_PROVIDER_STATUSES.has(error.status),
+    }
+  }
+
+  return { code: 'AI_UNAVAILABLE', providerStatus: null, retryable: true }
+}
+
+// Equal jitter: each delay falls between half the exponential ceiling and the full ceiling.
+function computeRetryDelayMs(retryIndex: number): number {
+  const ceiling = Math.min(RETRY_MAX_DELAY_MS, RETRY_BASE_DELAY_MS * 2 ** retryIndex)
+  return Math.round(ceiling / 2 + Math.random() * (ceiling / 2))
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+// Logs only fixed, non-sensitive fields. Prompts, reference material, headers, and the API key never reach the log.
+function logGeneration(log: GenerationLog): void {
+  const message = `[quiz] Gemini generation ${log.outcome}`
+  const fields = JSON.stringify(log)
+
+  if (log.outcome === 'failed') {
+    console.error(message, fields)
+  } else if (log.outcome === 'retrying') {
+    console.warn(message, fields)
+  } else {
+    console.info(message, fields)
+  }
+}
+
+async function generateResponseText(
+  client: GoogleGenAI,
+  model: string,
+  request: GenerateQuizRequest,
+): Promise<string | undefined> {
+  const startedAt = Date.now()
+
+  for (let retryCount = 0; ; retryCount++) {
+    const attemptTimeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+
+    try {
+      const response = await client.models.generateContent({
+        model,
+        contents: buildGenerationPrompt(request),
+        config: {
+          systemInstruction: QUIZ_SYSTEM_PROMPT,
+          responseMimeType: 'application/json',
+          responseJsonSchema: createGeneratedQuizJsonSchema(request.language, request.questionCount),
+          maxOutputTokens: MAX_OUTPUT_TOKENS,
+          abortSignal: attemptTimeout,
+        },
+      })
+
+      logGeneration({
+        outcome: 'succeeded',
+        model,
+        retryCount,
+        providerStatus: null,
+        errorCode: null,
+        durationMs: Date.now() - startedAt,
+      })
+      return response.text
+    } catch (error) {
+      const failure = classifyFailure(error, attemptTimeout)
+      const shouldRetry = failure.retryable && retryCount < MAX_RETRIES
+
+      logGeneration({
+        outcome: shouldRetry ? 'retrying' : 'failed',
+        model,
+        retryCount,
+        providerStatus: failure.providerStatus,
+        errorCode: failure.code,
+        durationMs: Date.now() - startedAt,
+      })
+
+      if (!shouldRetry) {
+        throw new QuizError(failure.code)
+      }
+
+      await sleep(computeRetryDelayMs(retryCount))
+    }
+  }
 }
 
 function stripCodeFence(text: string): string {
@@ -56,24 +157,9 @@ function stripCodeFence(text: string): string {
 
 export async function generateQuiz(request: GenerateQuizRequest): Promise<Quiz> {
   const { apiKey, model } = readGeminiConfig()
-  const client = new GoogleGenAI({ apiKey, httpOptions: { timeout: REQUEST_TIMEOUT_MS } })
+  const client = new GoogleGenAI({ apiKey })
 
-  let responseText: string | undefined
-  try {
-    const response = await client.models.generateContent({
-      model,
-      contents: buildGenerationPrompt(request),
-      config: {
-        systemInstruction: QUIZ_SYSTEM_PROMPT,
-        responseMimeType: 'application/json',
-        responseJsonSchema: createGeneratedQuizJsonSchema(request.language, request.questionCount),
-        maxOutputTokens: MAX_OUTPUT_TOKENS,
-      },
-    })
-    responseText = response.text
-  } catch (error) {
-    throw toQuizError(error)
-  }
+  const responseText = await generateResponseText(client, model, request)
 
   if (!responseText) {
     throw new QuizError('AI_INVALID_OUTPUT')
