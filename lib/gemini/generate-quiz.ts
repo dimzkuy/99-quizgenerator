@@ -9,12 +9,15 @@ import { QUIZ_SYSTEM_PROMPT } from '@/lib/prompts/system-prompt'
 import type { GenerateQuizRequest } from '@/lib/quiz/request-schema'
 import type { Quiz } from '@/types/quiz'
 
-const REQUEST_TIMEOUT_MS = 120_000
+// Total time for all attempts combined, so retries never run past the client's wait.
+const GENERATION_BUDGET_MS = 120_000
 const MAX_OUTPUT_TOKENS = 32_768
 const MAX_RETRIES = 2
 const RETRY_BASE_DELAY_MS = 800
 const RETRY_MAX_DELAY_MS = 4_000
 const RETRYABLE_PROVIDER_STATUSES = new Set([500, 502, 503, 504])
+// The SDK does not expose the provider's Retry-After header, so clients get a fixed wait hint.
+const RATE_LIMIT_RETRY_AFTER_SECONDS = 60
 
 interface GeminiConfig {
   apiKey: string
@@ -71,6 +74,12 @@ function classifyFailure(error: unknown, attemptTimeout: AbortSignal): AttemptFa
   return { code: 'AI_UNAVAILABLE', providerStatus: null, retryable: true }
 }
 
+function quizErrorFor(code: QuizErrorCode): QuizError {
+  return new QuizError(code, {
+    retryAfterSeconds: code === 'AI_RATE_LIMITED' ? RATE_LIMIT_RETRY_AFTER_SECONDS : undefined,
+  })
+}
+
 // Equal jitter: each delay falls between half the exponential ceiling and the full ceiling.
 function computeRetryDelayMs(retryIndex: number): number {
   const ceiling = Math.min(RETRY_MAX_DELAY_MS, RETRY_BASE_DELAY_MS * 2 ** retryIndex)
@@ -101,9 +110,23 @@ async function generateResponseText(
   request: GenerateQuizRequest,
 ): Promise<string | undefined> {
   const startedAt = Date.now()
+  const deadline = startedAt + GENERATION_BUDGET_MS
 
   for (let retryCount = 0; ; retryCount++) {
-    const attemptTimeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    const remainingMs = deadline - Date.now()
+    if (remainingMs <= 0) {
+      logGeneration({
+        outcome: 'failed',
+        model,
+        retryCount,
+        providerStatus: null,
+        errorCode: 'AI_TIMEOUT',
+        durationMs: Date.now() - startedAt,
+      })
+      throw quizErrorFor('AI_TIMEOUT')
+    }
+
+    const attemptTimeout = AbortSignal.timeout(remainingMs)
 
     try {
       const response = await client.models.generateContent({
@@ -129,7 +152,9 @@ async function generateResponseText(
       return response.text
     } catch (error) {
       const failure = classifyFailure(error, attemptTimeout)
-      const shouldRetry = failure.retryable && retryCount < MAX_RETRIES
+      const retryDelayMs = computeRetryDelayMs(retryCount)
+      const fitsBudget = Date.now() + retryDelayMs < deadline
+      const shouldRetry = failure.retryable && retryCount < MAX_RETRIES && fitsBudget
 
       logGeneration({
         outcome: shouldRetry ? 'retrying' : 'failed',
@@ -141,10 +166,10 @@ async function generateResponseText(
       })
 
       if (!shouldRetry) {
-        throw new QuizError(failure.code)
+        throw quizErrorFor(failure.code)
       }
 
-      await sleep(computeRetryDelayMs(retryCount))
+      await sleep(retryDelayMs)
     }
   }
 }

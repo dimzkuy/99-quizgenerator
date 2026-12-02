@@ -28,6 +28,7 @@ export function QuizApp() {
   const [currentIndex, setCurrentIndex] = useState(0)
   const [isGenerating, setIsGenerating] = useState(false)
   const [errorCode, setErrorCode] = useState<QuizErrorCode | null>(null)
+  const [retryAfterSeconds, setRetryAfterSeconds] = useState<number | null>(null)
   const isRequestInFlight = useRef(false)
 
   const messages = getMessages(locale)
@@ -41,6 +42,7 @@ export function QuizApp() {
     isRequestInFlight.current = true
     setIsGenerating(true)
     setErrorCode(null)
+    setRetryAfterSeconds(null)
 
     try {
       const nextQuiz = await requestQuiz(settings)
@@ -54,6 +56,7 @@ export function QuizApp() {
       setAnswers([])
       setCurrentIndex(0)
       setErrorCode(error instanceof QuizRequestError ? error.code : 'INTERNAL_ERROR')
+      setRetryAfterSeconds(error instanceof QuizRequestError ? (error.retryAfterSeconds ?? null) : null)
       setView('setup')
     } finally {
       isRequestInFlight.current = false
@@ -94,6 +97,7 @@ export function QuizApp() {
             messages={messages}
             isGenerating={isGenerating}
             errorCode={errorCode}
+            retryAfterSeconds={retryAfterSeconds}
             onChange={updateSettings}
             onSubmit={handleGenerate}
           />

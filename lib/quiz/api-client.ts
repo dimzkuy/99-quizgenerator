@@ -3,16 +3,18 @@ import type { Quiz, QuizSettings } from '@/types/quiz'
 
 export const GENERATE_QUIZ_ENDPOINT = '/api/quiz/generate'
 
-// Longer than the server's per-attempt timeout so the server's own timeout response wins when it fires.
+// Longer than the server's total generation budget so the server's own timeout response wins when it fires.
 const CLIENT_REQUEST_TIMEOUT_MS = 150_000
 
 export class QuizRequestError extends Error {
   readonly code: QuizErrorCode
+  readonly retryAfterSeconds: number | undefined
 
-  constructor(code: QuizErrorCode) {
+  constructor(code: QuizErrorCode, retryAfterSeconds?: number) {
     super(code)
     this.name = 'QuizRequestError'
     this.code = code
+    this.retryAfterSeconds = retryAfterSeconds
   }
 }
 
@@ -34,7 +36,7 @@ export async function requestQuiz(settings: QuizSettings): Promise<Quiz> {
 
   if (!response.ok) {
     const code = readErrorCode(payload) ?? fallbackErrorCode(response.status)
-    throw new QuizRequestError(code)
+    throw new QuizRequestError(code, readRetryAfterSeconds(response))
   }
 
   const quiz = readQuiz(payload)
@@ -43,6 +45,11 @@ export async function requestQuiz(settings: QuizSettings): Promise<Quiz> {
   }
 
   return quiz
+}
+
+function readRetryAfterSeconds(response: Response): number | undefined {
+  const seconds = Number(response.headers.get('Retry-After'))
+  return Number.isInteger(seconds) && seconds > 0 ? seconds : undefined
 }
 
 // Covers responses without a quiz error body, such as platform-level 429 or 504 pages.

@@ -19,6 +19,7 @@ interface QuizSetupFormProps {
   messages: Messages
   isGenerating: boolean
   errorCode: QuizErrorCode | null
+  retryAfterSeconds: number | null
   onChange: (patch: Partial<QuizSettings>) => void
   onSubmit: () => void
 }
@@ -28,6 +29,7 @@ export function QuizSetupForm({
   messages,
   isGenerating,
   errorCode,
+  retryAfterSeconds,
   onChange,
   onSubmit,
 }: QuizSetupFormProps) {
@@ -145,9 +147,12 @@ export function QuizSetupForm({
         </div>
 
         {errorCode && (
-          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
-            {messages.errors[errorCode]}
-          </p>
+          <div role="alert" className="space-y-1 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+            <p>{messages.errors[errorCode]}</p>
+            {errorCode === 'AI_RATE_LIMITED' && retryAfterSeconds !== null && (
+              <p>{messages.rateLimitRetryHint(retryAfterSeconds)}</p>
+            )}
+          </div>
         )}
 
         <div className="space-y-2">
